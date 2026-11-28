@@ -1,6 +1,6 @@
-const GEMINI_API_KEY = process.env.GEMINI_API_KEY;
-const TELEGRAM_BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN;
-const TELEGRAM_CHAT_ID = process.env.TELEGRAM_CHAT_ID;
+const GEMINI_API_KEY = (process.env.GEMINI_API_KEY || "").trim();
+const TELEGRAM_BOT_TOKEN = (process.env.TELEGRAM_BOT_TOKEN || "").trim();
+const TELEGRAM_CHAT_ID = (process.env.TELEGRAM_CHAT_ID || "").trim();
 
 const SUBREDDITS = [
   "FulfillmentByAmazon",
@@ -8,8 +8,6 @@ const SUBREDDITS = [
   "ecommerce",
   "importexport"
 ];
-
-const QUERY = "alibaba OR supplier OR factory OR india OR tariff OR sourcing OR MOQ";
 
 async function sendTelegram(text) {
   const res = await fetch(`https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage`, {
@@ -24,62 +22,34 @@ async function sendTelegram(text) {
   const data = await res.json();
   if (!res.ok) {
     console.error("Telegram Error:", JSON.stringify(data));
+  } else {
+    console.log("Telegram message sent!");
   }
-}
-
-function decodeHtml(str) {
-  return str
-    .replace(/&amp;/g, "&")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/<[^>]*>/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
-function parseRssEntries(xml, subreddit) {
-  const entries = [];
-  const entryRegex = /<entry>([\s\S]*?)<\/entry>/g;
-  let match;
-
-  while ((match = entryRegex.exec(xml)) !== null) {
-    const block = match[1];
-    const title = (block.match(/<title>([\s\S]*?)<\/title>/) || [])[1] || "";
-    const link = (block.match(/<link href="([^"]+)"/) || [])[1] || "";
-    const author = (block.match(/<name>\/u\/([^<]+)<\/name>/) || [])[1] || "unknown";
-    const content = (block.match(/<content[^>]*>([\s\S]*?)<\/content>/) || [])[1] || "";
-
-    entries.push({
-      subreddit,
-      author,
-      title: decodeHtml(title),
-      body: decodeHtml(content).slice(0, 600),
-      url: link
-    });
-  }
-  return entries;
 }
 
 async function fetchRedditLeads() {
   const posts = [];
+  const oneWeekAgo = Math.floor(Date.now() / 1000) - 7 * 24 * 60 * 60;
 
   for (const sub of SUBREDDITS) {
-    const url = `https://www.reddit.com/r/${sub}/search.rss?q=${encodeURIComponent(QUERY)}&restrict_sr=1&sort=new&t=week&limit=10`;
+    const url = `https://api.pullpush.io/reddit/search/submission/?subreddit=${sub}&q=alibaba|supplier|factory|india|tariff|sourcing|MOQ&after=${oneWeekAgo}&size=10&sort=desc&sort_type=created_utc`;
     try {
       const res = await fetch(url, {
-        headers: {
-          "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
-          "Accept": "application/atom+xml,application/xml,text/xml;q=0.9,*/*;q=0.8"
-        }
+        headers: { "User-Agent": "ApexLeadBot/1.0" }
       });
       console.log(`r/${sub} -> HTTP ${res.status}`);
       if (!res.ok) continue;
 
-      const xml = await res.text();
-      const parsed = parseRssEntries(xml, sub);
-      posts.push(...parsed);
+      const json = await res.json();
+      for (const p of json.data || []) {
+        posts.push({
+          subreddit: sub,
+          author: p.author || "unknown",
+          title: p.title || "",
+          body: (p.selftext || "").slice(0, 600),
+          url: `https://reddit.com${p.permalink}`
+        });
+      }
     } catch (err) {
       console.error(`Failed r/${sub}:`, err.message);
     }
@@ -142,12 +112,12 @@ async function main() {
     process.exit(1);
   }
 
-  console.log("Scanning subreddits via RSS...");
+  console.log("Scanning subreddits via PullPush...");
   const posts = await fetchRedditLeads();
   console.log(`Total posts fetched: ${posts.length}`);
 
   if (posts.length === 0) {
-    await sendTelegram("⚠️ Lead Sniper ran, but 0 posts were fetched (Reddit may have blocked the IP). Check GitHub Actions logs.");
+    await sendTelegram("⚠️ Lead Sniper ran, 0 posts fetched. Check GitHub Actions logs.");
     return;
   }
 
