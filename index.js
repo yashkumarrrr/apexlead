@@ -105,11 +105,13 @@ Raw Leads:
 ${JSON.stringify(compactLeads)}
 `;
 
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent?key=${GEMINI_API_KEY}`;
+  const models = ["gemini-3.8-flash", "gemini-3.5-flash-lite"];
+  let lastError = "";
 
-  for (let attempt = 1; attempt <= 2; attempt++) {
+  for (const model of models) {
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${GEMINI_API_KEY}`;
     try {
-      console.log(`Calling Gemini (attempt ${attempt})...`);
+      console.log(`Calling ${model}...`);
       const res = await fetch(url, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -122,64 +124,10 @@ ${JSON.stringify(compactLeads)}
 
       const data = await res.json();
       if (!res.ok) {
-        const errMsg = data?.error?.message || JSON.stringify(data);
-        console.error("Gemini Error:", errMsg);
-        await sendTelegram(`⚠️ Gemini API Error: ${errMsg}`);
-        return [];
+        lastError = `${model}: ${data?.error?.message || res.status}`;
+        console.error("Gemini Error:", lastError);
+        await new Promise(r => setTimeout(r, 5000));
+        continue;
       }
 
-      const text = data?.candidates?.[0]?.content?.parts?.[0]?.text || "[]";
-      return JSON.parse(text.replace(/```json|```/g, "").trim());
-    } catch (err) {
-      console.error(`Gemini attempt ${attempt} failed:`, err.message);
-      if (attempt === 2) {
-        await sendTelegram(`⚠️ Gemini timed out after 2 attempts: ${err.message}`);
-        return [];
-      }
-    }
-  }
-  return [];
-}
-
-async function main() {
-  if (!GEMINI_API_KEY || !TELEGRAM_BOT_TOKEN || !TELEGRAM_CHAT_ID || !SERPER_API_KEY) {
-    console.error("Missing required secrets.");
-    process.exit(1);
-  }
-
-  let allResults = [];
-  for (const q of QUERIES) {
-    const results = await searchSerper(q);
-    allResults.push(...results);
-  }
-
-  console.log(`Total raw leads scraped: ${allResults.length}`);
-  if (allResults.length === 0) {
-    await sendTelegram("⚠️ Multi-Platform Sniper ran, 0 results returned. Check SERPER_API_KEY.");
-    return;
-  }
-
-  const hotLeads = await scoreLeadsWithGemini(allResults);
-  console.log(`Hot leads selected: ${hotLeads.length}`);
-
-  if (hotLeads.length === 0) {
-    await sendTelegram(`✅ Scanned ${allResults.length} leads across 6 platforms, 0 hot leads today.`);
-    return;
-  }
-
-  await sendTelegram(`🚀 DAILY LEAD DROP: ${hotLeads.length} Hot Leads Found (FBA + Bulk Produce)`);
-
-  for (const lead of hotLeads) {
-    const msg =
-      `🔥 [${lead.track}] ${lead.score}/10 — ${lead.source}\n` +
-      `👤 ${lead.name}\n` +
-      `📧 Contact: ${lead.contact}\n` +
-      `💡 Why Hot: ${lead.reason}\n` +
-      `🔗 ${lead.url}\n\n` +
-      `💬 Copy-Paste Opener:\n${lead.opener}`;
-
-    await sendTelegram(msg);
-  }
-}
-
-main();
+      const text = data?.candidates?.[0]?.content?.parts?.[0]?.text ||
