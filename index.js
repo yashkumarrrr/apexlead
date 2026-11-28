@@ -76,13 +76,20 @@ async function searchSerper(queryObj) {
 }
 
 async function scoreLeadsWithGemini(rawLeads) {
+  const compactLeads = rawLeads.slice(0, 25).map(l => ({
+    source: l.source,
+    title: (l.title || "").slice(0, 100),
+    snippet: (l.snippet || "").slice(0, 180),
+    url: l.url
+  }));
+
   const prompt = `
 You are a B2B Import/Export Lead Researcher based in India.
 We offer:
 1. Direct-to-factory sourcing in India & China for Amazon FBA / e-commerce brands.
 2. Bulk fresh vegetable & fruit export (1,000+ kg) from India.
 
-From the search results below, ALWAYS select the top 5 to 8 best potential prospects (FBA sellers, e-com founders, Reddit posters asking about suppliers/Alibaba, or produce importers/buyers). Ignore obvious SEO blogs or news sites, but do NOT return an empty list if there are usable profiles or posts.
+From the search results below, ALWAYS select the top 5 to 8 best potential prospects (FBA sellers, e-com founders, Reddit posters asking about suppliers/Alibaba, or produce importers/buyers). Ignore obvious SEO blogs or news sites.
 
 Return strictly a valid JSON array. Each object must have:
 - "track": "FBA Sourcing" or "Bulk Produce"
@@ -95,37 +102,43 @@ Return strictly a valid JSON array. Each object must have:
 - "opener": string (casual, lowercase, 2-sentence DM/email—no AI fluff)
 
 Raw Leads:
-${JSON.stringify(rawLeads)}
+${JSON.stringify(compactLeads)}
 `;
 
-  const res = await fetch(
-    `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent?key=${GEMINI_API_KEY}`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        contents: [{ parts: [{ text: prompt }] }],
-        generationConfig: { responseMimeType: "application/json" }
-      })
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent?key=${GEMINI_API_KEY}`;
+
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      console.log(`Calling Gemini (attempt ${attempt})...`);
+      const res = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        signal: AbortSignal.timeout(45000),
+        body: JSON.stringify({
+          contents: [{ parts: [{ text: prompt }] }],
+          generationConfig: { responseMimeType: "application/json" }
+        })
+      });
+
+      const data = await res.json();
+      if (!res.ok) {
+        const errMsg = data?.error?.message || JSON.stringify(data);
+        console.error("Gemini Error:", errMsg);
+        await sendTelegram(`⚠️ Gemini API Error: ${errMsg}`);
+        return [];
+      }
+
+      const text = data?.candidates?.[0]?.content?.parts?.[0]?.text || "[]";
+      return JSON.parse(text.replace(/```json|```/g, "").trim());
+    } catch (err) {
+      console.error(`Gemini attempt ${attempt} failed:`, err.message);
+      if (attempt === 2) {
+        await sendTelegram(`⚠️ Gemini timed out after 2 attempts: ${err.message}`);
+        return [];
+      }
     }
-  );
-
-  const data = await res.json();
-  if (!res.ok) {
-    const errMsg = data?.error?.message || JSON.stringify(data);
-    console.error("Gemini Error:", errMsg);
-    await sendTelegram(`⚠️ Gemini API Error: ${errMsg}`);
-    return [];
   }
-
-  const text = data?.candidates?.[0]?.content?.parts?.[0]?.text || "[]";
-  try {
-    return JSON.parse(text.replace(/```json|```/g, "").trim());
-  } catch (e) {
-    console.error("JSON Parse Error:", text);
-    await sendTelegram(`⚠️ Gemini returned invalid JSON. Check Actions logs.`);
-    return [];
-  }
+  return [];
 }
 
 async function main() {
