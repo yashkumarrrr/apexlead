@@ -130,4 +130,78 @@ ${JSON.stringify(compactLeads)}
         continue;
       }
 
-      const text = data?.candidates?.[0]?.content?.parts?.[0]?.text ||
+      const text = data?.candidates?.[0]?.content?.parts?.[0]?.text || "[]";
+      return JSON.parse(text.replace(/```json|```/g, "").trim());
+    } catch (err) {
+      lastError = `${model}: ${err.message}`;
+      console.error("Gemini Request Failed:", lastError);
+      await new Promise(r => setTimeout(r, 5000));
+    }
+  }
+
+  console.error("All Gemini models failed:", lastError);
+  return null;
+}
+
+async function main() {
+  if (!GEMINI_API_KEY || !TELEGRAM_BOT_TOKEN || !TELEGRAM_CHAT_ID || !SERPER_API_KEY) {
+    console.error("Missing required secrets.");
+    process.exit(1);
+  }
+
+  let allResults = [];
+  for (const q of QUERIES) {
+    const results = await searchSerper(q);
+    allResults.push(...results);
+  }
+
+  console.log(`Total raw leads scraped: ${allResults.length}`);
+  if (allResults.length === 0) {
+    await sendTelegram("⚠️ Multi-Platform Sniper ran, 0 results returned. Check SERPER_API_KEY.");
+    return;
+  }
+
+  const hotLeads = await scoreLeadsWithGemini(allResults);
+
+  if (hotLeads === null) {
+    await sendTelegram("⚠️ Gemini is temporarily overloaded. Sending top 6 raw leads directly:");
+    const seenSources = new Set();
+    const backupLeads = allResults.filter(l => {
+      if (seenSources.has(l.source)) return false;
+      seenSources.add(l.source);
+      return true;
+    }).slice(0, 6);
+
+    for (const lead of backupLeads) {
+      const msg =
+        `📌 [RAW LEAD] ${lead.source}\n` +
+        `📝 ${lead.title}\n` +
+        `💬 ${lead.snippet}\n` +
+        `🔗 ${lead.url}`;
+      await sendTelegram(msg);
+    }
+    return;
+  }
+
+  console.log(`Hot leads selected: ${hotLeads.length}`);
+  if (hotLeads.length === 0) {
+    await sendTelegram(`✅ Scanned ${allResults.length} leads across 6 platforms, 0 hot leads today.`);
+    return;
+  }
+
+  await sendTelegram(`🚀 DAILY LEAD DROP: ${hotLeads.length} Hot Leads Found (FBA + Bulk Produce)`);
+
+  for (const lead of hotLeads) {
+    const msg =
+      `🔥 [${lead.track}] ${lead.score}/10 — ${lead.source}\n` +
+      `👤 ${lead.name}\n` +
+      `📧 Contact: ${lead.contact}\n` +
+      `💡 Why Hot: ${lead.reason}\n` +
+      `🔗 ${lead.url}\n\n` +
+      `💬 Copy-Paste Opener:\n${lead.opener}`;
+
+    await sendTelegram(msg);
+  }
+}
+
+main();
