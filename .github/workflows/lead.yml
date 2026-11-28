@@ -1,0 +1,25 @@
+name: Daily Hot Lead Sniper
+
+on:
+  schedule:
+    - cron: '30 2 * * *' # 8:00 AM IST daily
+  workflow_dispatch:      # Allows you to click "Run workflow" manually to test
+
+jobs:
+  hunt-leads:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Run Lead Sniper
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: node index.js
