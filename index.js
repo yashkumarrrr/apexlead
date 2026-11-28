@@ -3,17 +3,16 @@ const TELEGRAM_BOT_TOKEN = (process.env.TELEGRAM_BOT_TOKEN || "").trim();
 const TELEGRAM_CHAT_ID = (process.env.TELEGRAM_CHAT_ID || "").trim();
 const SERPER_API_KEY = (process.env.SERPER_API_KEY || "").trim();
 
-// 6 high-intent X-Ray queries across all platforms (60 raw leads/day)
 const QUERIES = [
   {
     source: "Reddit (FBA Pain Points)",
     q: 'site:reddit.com/r/FulfillmentByAmazon OR site:reddit.com/r/AmazonSeller ("alibaba" OR "supplier" OR "tariff" OR "india factory")',
-    tbs: "qdr:w" // last 7 days
+    tbs: "qdr:w"
   },
   {
     source: "LinkedIn (FBA Brand Founders)",
     q: 'site:linkedin.com/in ("Amazon FBA" OR "Private Label") ("Founder" OR "Owner") ("@gmail.com" OR "sourcing")',
-    tbs: "qdr:m" // last 30 days
+    tbs: "qdr:m"
   },
   {
     source: "Instagram (E-com / FBA Sellers)",
@@ -78,23 +77,22 @@ async function searchSerper(queryObj) {
 
 async function scoreLeadsWithGemini(rawLeads) {
   const prompt = `
-You are an elite B2B Import/Export Lead Researcher based in India.
-We have two services:
-1. Direct-to-factory sourcing in India & China for Amazon FBA / e-commerce brands (beating Alibaba middlemen).
-2. Bulk fresh vegetable & fruit export (1,000+ kg / container loads) from India.
+You are a B2B Import/Export Lead Researcher based in India.
+We offer:
+1. Direct-to-factory sourcing in India & China for Amazon FBA / e-commerce brands.
+2. Bulk fresh vegetable & fruit export (1,000+ kg) from India.
 
-Analyze these search results. Filter out blogs, agencies, news articles, and beginners.
-Keep ONLY the top 8 to 12 hottest, actionable leads (real buyers, FBA founders, or active importers).
+From the search results below, ALWAYS select the top 5 to 8 best potential prospects (FBA sellers, e-com founders, Reddit posters asking about suppliers/Alibaba, or produce importers/buyers). Ignore obvious SEO blogs or news sites, but do NOT return an empty list if there are usable profiles or posts.
 
-Return strictly a valid JSON array (no markdown, no backticks). Each object must have:
+Return strictly a valid JSON array. Each object must have:
 - "track": "FBA Sourcing" or "Bulk Produce"
-- "source": string (platform name)
-- "score": number (7-10)
+- "source": string
+- "score": number (6-10)
 - "name": string (person, handle, or company name)
-- "contact": string (email if visible in snippet, otherwise "DM via link")
+- "contact": string (email if in snippet, else "DM via link")
 - "url": string
-- "reason": string (1 crisp sentence on why they are a hot lead)
-- "opener": string (a casual, lowercase, 2-sentence DM/email referencing their exact need—no AI fluff)
+- "reason": string (1 short sentence on why they fit)
+- "opener": string (casual, lowercase, 2-sentence DM/email—no AI fluff)
 
 Raw Leads:
 ${JSON.stringify(rawLeads)}
@@ -114,13 +112,18 @@ ${JSON.stringify(rawLeads)}
 
   const data = await res.json();
   if (!res.ok) {
-    console.error("Gemini Error:", JSON.stringify(data));
+    const errMsg = data?.error?.message || JSON.stringify(data);
+    console.error("Gemini Error:", errMsg);
+    await sendTelegram(`⚠️ Gemini API Error: ${errMsg}`);
     return [];
   }
 
+  const text = data?.candidates?.[0]?.content?.parts?.[0]?.text || "[]";
   try {
-    return JSON.parse(data?.candidates?.[0]?.content?.parts?.[0]?.text || "[]");
-  } catch {
+    return JSON.parse(text.replace(/```json|```/g, "").trim());
+  } catch (e) {
+    console.error("JSON Parse Error:", text);
+    await sendTelegram(`⚠️ Gemini returned invalid JSON. Check Actions logs.`);
     return [];
   }
 }
