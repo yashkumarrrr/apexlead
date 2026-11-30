@@ -1,7 +1,24 @@
+const fs = require("fs");
+
 const GEMINI_API_KEY = (process.env.GEMINI_API_KEY || "").trim();
 const TELEGRAM_BOT_TOKEN = (process.env.TELEGRAM_BOT_TOKEN || "").trim();
 const TELEGRAM_CHAT_ID = (process.env.TELEGRAM_CHAT_ID || "").trim();
 const SERPER_API_KEY = (process.env.SERPER_API_KEY || "").trim();
+
+const SEEN_FILE = "seen_urls.txt";
+const seenUrls = new Set(
+  fs.existsSync(SEEN_FILE)
+    ? fs.readFileSync(SEEN_FILE, "utf8").split("\n").map(u => u.trim()).filter(Boolean)
+    : []
+);
+
+function markAsSeen(urls) {
+  const newOnes = urls.filter(u => u && !seenUrls.has(u));
+  if (newOnes.length > 0) {
+    fs.appendFileSync(SEEN_FILE, newOnes.join("\n") + "\n");
+    newOnes.forEach(u => seenUrls.add(u));
+  }
+}
 
 const QUERIES = [
   {
@@ -49,7 +66,7 @@ async function sendTelegram(text) {
   if (!res.ok) console.error("Telegram Error:", await res.text());
 }
 
-async function searchSerper(queryObj) {
+async function searchSerper(queryObj, page = 1) {
   const res = await fetch("https://google.serper.dev/search", {
     method: "POST",
     headers: {
@@ -59,11 +76,12 @@ async function searchSerper(queryObj) {
     body: JSON.stringify({
       q: queryObj.q,
       num: 10,
+      page,
       tbs: queryObj.tbs
     })
   });
 
-  console.log(`${queryObj.source} -> HTTP ${res.status}`);
+  console.log(`${queryObj.source} (page ${page}) -> HTTP ${res.status}`);
   if (!res.ok) return [];
 
   const data = await res.json();
@@ -76,7 +94,7 @@ async function searchSerper(queryObj) {
 }
 
 async function scoreLeadsWithGemini(rawLeads) {
-  const compactLeads = rawLeads.slice(0, 25).map(l => ({
+  const compactLeads = rawLeads.map(l => ({
     source: l.source,
     title: (l.title || "").slice(0, 100),
     snippet: (l.snippet || "").slice(0, 180),
@@ -105,7 +123,7 @@ Raw Leads:
 ${JSON.stringify(compactLeads)}
 `;
 
-  const models = ["gemini-3.8-flash", "gemini-3.5-flash-lite"];
+  const models = ["gemini-2.5-flash", "gemini-2.5-flash-lite"];
   let lastError = "";
 
   for (const model of models) {
@@ -150,21 +168,37 @@ async function main() {
   }
 
   let allResults = [];
+  const batchSeen = new Set();
+
   for (const q of QUERIES) {
-    const results = await searchSerper(q);
-    allResults.push(...results);
+    let results = (await searchSerper(q, 1)).filter(
+      r => r.url && !seenUrls.has(r.url) && !batchSeen.has(r.url)
+    );
+
+    // If page 1 is mostly already seen, fetch page 2 automatically
+    if (results.length < 3) {
+      const page2 = (await searchSerper(q, 2)).filter(
+        r => r.url && !seenUrls.has(r.url) && !batchSeen.has(r.url)
+      );
+      results.push(...page2);
+    }
+
+    // Take up to 4 fresh leads per platform (6 x 4 = 24 total) so every platform reaches Gemini
+    const picked = results.slice(0, 4);
+    picked.forEach(r => batchSeen.add(r.url));
+    allResults.push(...picked);
   }
 
-  console.log(`Total raw leads scraped: ${allResults.length}`);
+  console.log(`Total fresh leads scraped: ${allResults.length}`);
   if (allResults.length === 0) {
-    await sendTelegram("⚠️ Multi-Platform Sniper ran, 0 results returned. Check SERPER_API_KEY.");
+    await sendTelegram("✅ Multi-Platform Sniper ran—no brand-new leads found since the last run.");
     return;
   }
 
   const hotLeads = await scoreLeadsWithGemini(allResults);
 
   if (hotLeads === null) {
-    await sendTelegram("⚠️ Gemini is temporarily overloaded. Sending top 6 raw leads directly:");
+    await sendTelegram("⚠️ Gemini is temporarily overloaded. Sending top 6 fresh raw leads directly:");
     const seenSources = new Set();
     const backupLeads = allResults.filter(l => {
       if (seenSources.has(l.source)) return false;
@@ -180,16 +214,18 @@ async function main() {
         `🔗 ${lead.url}`;
       await sendTelegram(msg);
     }
+    markAsSeen(backupLeads.map(l => l.url));
     return;
   }
 
   console.log(`Hot leads selected: ${hotLeads.length}`);
   if (hotLeads.length === 0) {
-    await sendTelegram(`✅ Scanned ${allResults.length} leads across 6 platforms, 0 hot leads today.`);
+    await sendTelegram(`✅ Scanned ${allResults.length} fresh leads across 6 platforms, 0 hot leads today.`);
+    markAsSeen(allResults.map(l => l.url));
     return;
   }
 
-  await sendTelegram(`🚀 DAILY LEAD DROP: ${hotLeads.length} Hot Leads Found (FBA + Bulk Produce)`);
+  await sendTelegram(`🚀 DAILY LEAD DROP: ${hotLeads.length} New Hot Leads Found (FBA + Bulk Produce)`);
 
   for (const lead of hotLeads) {
     const msg =
@@ -202,6 +238,8 @@ async function main() {
 
     await sendTelegram(msg);
   }
+
+  markAsSeen(hotLeads.map(l => l.url));
 }
 
 main();
